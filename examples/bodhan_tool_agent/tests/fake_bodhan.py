@@ -18,6 +18,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import time
 import wave
 from collections import Counter
@@ -79,7 +80,8 @@ class FakeBodhan:
     window_s: float = 60.0
     latency_s: float = 0.0
     retry_after: str | None = None  # Retry-After header on injected 429s from fail_next
-    collapse_newlines: bool = False  # translation merges lines like the real model does
+    collapse_newlines: bool = False  # translation merges lines into one paragraph, like the real model
+    max_marked_lines: int | None = None  # over this many [k] markers, the last marker is lost (merged)
     rate_limited: int = 0
     max_inflight: int = 0
     _starts: list[float] = field(default_factory=list)
@@ -219,6 +221,12 @@ class FakeBodhan:
             return self._err(400, "unsupported_language", f"unsupported target_language {target}")
         if len(text) > 5000:
             return self._err(413, "payload_too_large", "input above the documented limit")
+        if self.collapse_newlines:
+            text = re.sub(r"\s*\n\s*", " ", text)
+        marks = re.findall(r"\[\d+\] ", text)
+        if self.max_marked_lines is not None and len(marks) > self.max_marked_lines:
+            head, _, tail = text.rpartition(marks[-1])
+            text = head + tail
         out = fake_translate(text, target)
         truncated = len(text) > self.truncate_over
         if truncated:

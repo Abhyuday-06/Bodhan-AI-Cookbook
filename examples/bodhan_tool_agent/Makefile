@@ -1,4 +1,4 @@
-.PHONY: setup test lint server demo-inputs demos eval docker
+.PHONY: setup test lint server demo-inputs demos eval bench docker
 
 PY ?= python
 
@@ -23,5 +23,7 @@ demos:            ## run the demo task suite into demo_runs/
 eval:             ## self-evaluation: run the suite and report a pass rate
 	$(PY) evals/run_evals.py --suite evals/demo_tasks.json --inputs sample_data --out runs/eval
 
+bench:            ## time transcribe -> translate -> subtitles on the voice note with a fresh cache (live Bodhan calls)
+	$(PY) evals/bench_subtitles.py --audio sample_data/submission/voice_note/voice_note.wav --language hi --target en --out runs/bench/latest
 docker:
 	docker build -t bodhan-tool-agent .

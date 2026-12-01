@@ -2,11 +2,14 @@
 
 import json
 
+import httpx
 import pytest
 from PIL import Image
 
-from bodhan_mcp import tools
+from bodhan_mcp import costs, tools
+from bodhan_mcp.bodhan_api import BodhanAPI
 from bodhan_mcp.errors import ToolFailure
+from fake_bodhan import fake_translate
 
 
 def _write(tmp_path, name, data):
@@ -115,6 +118,46 @@ async def test_segments_translation_keeps_timings(rt, fake, tmp_path):
     assert fake.calls["translate"] == 1  # short lines are batched into one request
     sub = tools.make_subtitles(rt, res.output_path)
     assert sub.cue_count == 2 and open(sub.subtitle_path, encoding="utf-8").read().startswith("1\n00:00:00,000 --> 00:00:02,000")
+
+
+# consonants only: the fake maps letters, and vowel signs would stay in Devanagari
+HINDI_LINES = [f"कमल {chr(0x0915 + i)}{chr(0x0915 + (i * 7) % 33)} नगर" for i in range(28)]
+
+
+def _segments_file(tmp_path, lines):
+    seg = {"language": "hi", "segments": [{"index": i, "start": 2.0 * i, "end": 2.0 * i + 1.5, "text": t} for i, t in enumerate(lines)]}
+    return _write(tmp_path, "note.segments.json", json.dumps(seg, ensure_ascii=False))
+
+
+async def test_subtitle_lines_stay_batched_when_model_merges_lines(rt, fake, tmp_path):
+    fake.collapse_newlines = True  # Indic-Translate returns newline-separated lines as one paragraph
+    p = _segments_file(tmp_path, HINDI_LINES)
+    res = await tools.translate_text(rt, "en", input_path=str(p))
+    out = json.loads(open(res.output_path, encoding="utf-8").read())
+    assert fake.calls["translate"] <= 2 and res.verification.passed
+    assert [s["start"] for s in out["segments"]] == [2.0 * i for i in range(28)]
+    assert [s["text"] for s in out["segments"]] == [fake_translate(t, "en") for t in HINDI_LINES]
+
+
+async def test_misaligned_batch_is_halved_before_going_line_by_line(rt, fake, tmp_path):
+    fake.collapse_newlines, fake.max_marked_lines = True, 12  # one marker is lost in any batch over 12 lines
+    p = _segments_file(tmp_path, HINDI_LINES[:20])
+    res = await tools.translate_text(rt, "en", input_path=str(p))
+    out = json.loads(open(res.output_path, encoding="utf-8").read())
+    assert fake.calls["translate"] == 3 and res.api_requests == 3  # 1 failed batch of 20, then 2 aligned halves
+    assert [s["text"] for s in out["segments"]] == [fake_translate(t, "en") for t in HINDI_LINES[:20]]
+
+
+async def test_subtitle_pipeline_has_no_429_under_published_limits(settings, fake, tmp_path):
+    fake.parallel_limit, fake.rpm_limit, fake.window_s, fake.latency_s = 2, 20, 0.5, 0.02
+    settings.rate_window_s = 0.5
+    rt = tools.Runtime(settings=settings, api=BodhanAPI(settings, costs.Ledger(), httpx.MockTransport(fake.ahandler)))
+    audio = _write(tmp_path, "note.wav", fake.make_wav(HINDI_LINES))
+    tr = await tools.transcribe_audio(rt, str(audio), "hi", segment_max_seconds=8)
+    tt = await tools.translate_text(rt, "en", input_path=tr.segments_path)
+    sub = tools.make_subtitles(rt, tt.output_path)
+    assert fake.rate_limited == 0 and tr.segment_count > 1 and sub.cue_count > 0
+    assert tt.verification.passed
 
 
 async def test_unsupported_target_language(rt):

@@ -60,6 +60,7 @@ PREVIEW_CHARS = 1200
 TRANSLATE_CHUNK_CHARS = 1800
 TRANSLATE_BATCH_CHARS = 1200
 TRANSLATE_BATCH_LINES = 25
+TRANSLATE_BISECT_MIN_LINES = 6  # a misaligned batch this long is halved before going line by line
 TTS_CHUNK_CHARS = 220
 TTS_MAX_CHARS = 20_000
 OCR_MAX_PAGES = 100
@@ -447,16 +448,39 @@ async def _translate_unit(rt: Runtime, text: str, target: str, script: str, mete
     return r["translation"], r["truncated"], 1
 
 
+_LINE_MARK = re.compile(r"\[(\d+)\]\s*(.*?)(?=\s*\[\d+\]|\Z)", re.S)
+
+
+def _numbered_lines(out: str, n: int) -> list[str] | None:
+    """Parse ``[1] ... [2] ...`` output; None unless markers 1..n each appear exactly once with text."""
+    found = _LINE_MARK.findall(out)
+    if sorted(int(k) for k, _ in found) != list(range(1, n + 1)):
+        return None
+    by_k = {int(k): v.strip() for k, v in found}
+    lines = [by_k[k] for k in range(1, n + 1)]
+    return lines if all(lines) else None
+
+
 async def _translate_batch(rt: Runtime, texts: list[str], target: str, script: str, meter: costs.CallMeter) -> tuple[list[str], list[bool], int]:
-    """Translate short lines together (one request), falling back to one request per line if alignment breaks."""
+    """Translate short lines together in one request, keeping alignment with ``[k]`` markers.
+
+    Indic-Translate merges newline-separated lines into one paragraph, so lines carry numbered
+    markers instead. If markers go missing, the batch is split in half and retried before falling
+    back to one request per line.
+    """
     if len(texts) == 1:
         t, tr, n = await _translate_unit(rt, texts[0], target, script, meter)
         return [t], [tr], n
-    joined = "\n".join(t.replace("\n", " ") for t in texts)
+    joined = "\n".join(f"[{k}] {t.replace(chr(10), ' ')}" for k, t in enumerate(texts, 1))
     r = await rt.api.translate(joined, target, script, meter=meter)
-    lines = [ln.strip() for ln in r["translation"].strip().split("\n") if ln.strip()]
-    if len(lines) == len(texts) and not r["truncated"]:
+    lines = _numbered_lines(r["translation"], len(texts))
+    if lines is not None and not r["truncated"]:
         return lines, [False] * len(texts), 1
+    if len(texts) >= TRANSLATE_BISECT_MIN_LINES:
+        mid = len(texts) // 2
+        a, b = await asyncio.gather(_translate_batch(rt, texts[:mid], target, script, meter),
+                                    _translate_batch(rt, texts[mid:], target, script, meter))
+        return a[0] + b[0], a[1] + b[1], 1 + a[2] + b[2]
     res = await asyncio.gather(*(_translate_unit(rt, t, target, script, meter) for t in texts))
     return [x[0] for x in res], [x[1] for x in res], 1 + sum(x[2] for x in res)
 

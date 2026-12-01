@@ -71,3 +71,11 @@ async def test_limiter_halves_cap_on_429_and_recovers():
     assert lim.cap == 4  # never above the header's ceiling
     lim.observe({}, 429, budget_hit=True, retry_after_cap_s=1.0, fallback_backoff_s=0.0)
     assert lim.cap == 4 and lim.throttled_429 == 1  # an exhausted budget is not throttling
+
+
+def test_limiter_reads_gateway_header_names():
+    lim = ModelLimiter(max_parallel=4, window_s=60.0)
+    lim.observe({"x-ratelimit-api_key-limit-max_parallel_requests": "2", "x-ratelimit-api_key-limit-requests": "120"}, 200,
+                budget_hit=False, retry_after_cap_s=1.0, fallback_backoff_s=0.0)
+    snap = lim.snapshot()
+    assert snap["parallel_cap"] == 2 and snap["parallel_limit_header"] == 2 and snap["requests_limit_header"] == 120

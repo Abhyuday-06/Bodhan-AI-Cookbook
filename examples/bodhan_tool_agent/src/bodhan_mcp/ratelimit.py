@@ -1,8 +1,10 @@
 """Per-model client-side rate limiting driven by Bodhan's ``x-ratelimit-*`` response headers.
 
-Bodhan returns ``x-ratelimit-limit-requests`` (requests per window) and
+Bodhan documents ``x-ratelimit-limit-requests`` (requests per window) and
 ``x-ratelimit-limit-parallel-requests`` on every response, and retries count against the request
-limit. ``ModelLimiter`` keeps the client inside those limits instead of discovering them through
+limit. The live gateway sends them as ``x-ratelimit-api_key-limit-requests`` and
+``x-ratelimit-api_key-limit-max_parallel_requests`` (seen on the translate chat route); both spellings
+are read. Models whose responses carry no limits keep ``max_parallel``. ``ModelLimiter`` keeps the client inside those limits instead of discovering them through
 429s:
 
 * probe first: one request at a time until the first response for the model arrives, then a
@@ -45,6 +47,21 @@ def parse_duration(s: str | None) -> float | None:
     if not parts or "".join(n + u for n, u in parts) != s:
         return None
     return sum(float(n) * _UNIT_S[u] for n, u in parts)
+
+
+# The documented names first, then the names the live gateway sends (seen 2026-12-01 on chat completions).
+PARALLEL_LIMIT = ("x-ratelimit-limit-parallel-requests", "x-ratelimit-api_key-limit-max_parallel_requests")
+REQUESTS_LIMIT = ("x-ratelimit-limit-requests", "x-ratelimit-api_key-limit-requests")
+REQUESTS_REMAINING = ("x-ratelimit-remaining-requests", "x-ratelimit-api_key-remaining-requests")
+REQUESTS_RESET = ("x-ratelimit-reset-requests", "x-ratelimit-api_key-reset-requests")
+
+
+def _header(headers: Mapping[str, str], names: tuple[str, ...]) -> str | None:
+    for name in names:
+        v = headers.get(name)
+        if v is not None:
+            return v
+    return None
 
 
 def _positive_int(v: str | None) -> int | None:
@@ -132,10 +149,10 @@ class ModelLimiter:
                 fallback_backoff_s: float) -> None:
         """Update the limits from one response (success or error) for this model."""
         now = time.monotonic()
-        par = _positive_int(headers.get("x-ratelimit-limit-parallel-requests"))
+        par = _positive_int(_header(headers, PARALLEL_LIMIT))
         if par:
             self.parallel_limit_header = par
-        req = _positive_int(headers.get("x-ratelimit-limit-requests"))
+        req = _positive_int(_header(headers, REQUESTS_LIMIT))
         if req:
             self.requests_limit_header = req
         self.ceiling = min(self.max_parallel, self.parallel_limit_header) if self.parallel_limit_header else self.max_parallel
@@ -144,8 +161,8 @@ class ModelLimiter:
             self.cap = self.ceiling
         self.cap = min(self.cap, self.ceiling)
 
-        if str(headers.get("x-ratelimit-remaining-requests", "")).strip() == "0":
-            reset = parse_duration(headers.get("x-ratelimit-reset-requests"))
+        if str(_header(headers, REQUESTS_REMAINING) or "").strip() == "0":
+            reset = parse_duration(_header(headers, REQUESTS_RESET))
             if reset is not None:
                 self._block(now + reset)
 
