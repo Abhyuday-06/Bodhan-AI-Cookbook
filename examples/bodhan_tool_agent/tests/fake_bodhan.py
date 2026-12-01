@@ -13,10 +13,12 @@ tone's frequency and looks the text up, so back-transcription round-trips like t
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
 import json
+import time
 import wave
 from collections import Counter
 from dataclasses import dataclass, field
@@ -71,6 +73,17 @@ class FakeBodhan:
     ocr_pages: dict[int, str] = field(default_factory=dict)  # image height -> markdown
     ocr_default: str = "Chapter 1\n\nThe river flows to the sea.\n\n| Name | Marks |\n|---|---|\n| Asha | 10 |"
     asr_language_text: dict[str, str] = field(default_factory=dict)
+    # published rate limits, enforced only by ``ahandler``
+    rpm_limit: int | None = None  # request starts per window (rejected ones count too)
+    parallel_limit: int | None = None
+    window_s: float = 60.0
+    latency_s: float = 0.0
+    retry_after: str | None = None  # Retry-After header on injected 429s from fail_next
+    collapse_newlines: bool = False  # translation merges lines like the real model does
+    rate_limited: int = 0
+    max_inflight: int = 0
+    _starts: list[float] = field(default_factory=list)
+    _inflight: int = 0
 
     def register(self, text: str) -> float:
         """Give ``text`` its own tone frequency, at least 25 Hz from every other text's."""
@@ -142,6 +155,34 @@ class FakeBodhan:
         if path == "/v1/chat/completions":
             return self._ocr(json.loads(body))
         return self._err(404, "not_found", path)
+
+    def _with_limits(self, resp: httpx.Response) -> httpx.Response:
+        if self.rpm_limit:
+            resp.headers["x-ratelimit-limit-requests"] = str(self.rpm_limit)
+        if self.parallel_limit:
+            resp.headers["x-ratelimit-limit-parallel-requests"] = str(self.parallel_limit)
+        return resp
+
+    async def ahandler(self, request: httpx.Request) -> httpx.Response:
+        """``handler`` behind the published limits: a sliding request window, a parallel cap and latency."""
+        now = time.monotonic()
+        self._starts = [t for t in self._starts if t > now - self.window_s]
+        self._starts.append(now)  # rejected requests count against the limit too
+        if (self.rpm_limit and len(self._starts) > self.rpm_limit) or (self.parallel_limit and self._inflight >= self.parallel_limit):
+            self.rate_limited += 1
+            return self._with_limits(self._err(429, "rate_limit_exceeded_error", "rate limit exceeded"))
+        self._inflight += 1
+        self.max_inflight = max(self.max_inflight, self._inflight)
+        try:
+            if self.latency_s:
+                await asyncio.sleep(self.latency_s)
+            injected_429 = bool(self.fail_next) and self.fail_next[0] == 429
+            resp = self.handler(request)
+        finally:
+            self._inflight -= 1
+        if injected_429 and self.retry_after:
+            resp.headers["Retry-After"] = self.retry_after
+        return self._with_limits(resp)
 
     def _asr(self, request: httpx.Request) -> httpx.Response:
         self.calls["transcribe"] += 1

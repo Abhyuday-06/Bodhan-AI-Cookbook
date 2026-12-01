@@ -50,6 +50,7 @@ class Settings:
     max_retries: int = 3
     backoff_base_s: float = 1.0
     backoff_cap_s: float = 60.0
+    rate_window_s: float = 60.0  # window for x-ratelimit-limit-requests; not read from env (tests shorten it)
     timeouts_s: dict[str, float] = field(default_factory=lambda: {
         "indic-transcribe": 60.0, "indic-translate": 60.0, "indic-speak": 90.0, "indic-ocr": 180.0,
     })

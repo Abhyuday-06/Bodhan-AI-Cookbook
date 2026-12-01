@@ -3,7 +3,8 @@
 Responsibilities that every tool relies on:
 
 * one key per model (``BODHAN_*_KEY``, falling back to ``BODHAN_API_KEY``)
-* a concurrency limit per model (``BODHAN_MAX_CONCURRENCY``)
+* rate limits per model taken from Bodhan's ``x-ratelimit-*`` headers: a probe-first parallel cap
+  bounded by ``BODHAN_MAX_CONCURRENCY`` and a sliding request window (see ``ratelimit.py``)
 * retries with exponential backoff and jitter on timeouts, 429 and 5xx, honouring ``Retry-After``
 * a content-addressed disk cache plus in-flight de-duplication, so the same input is never sent
   to the same model twice (within a run or across reruns)
@@ -40,6 +41,7 @@ from .errors import (
     UPSTREAM_TIMEOUT,
     ToolFailure,
 )
+from .ratelimit import ModelLimiter
 
 log = logging.getLogger("bodhan_mcp.api")
 
@@ -119,13 +121,11 @@ class BodhanAPI:
         self.cache = ResponseCache(settings.cache_dir, settings.use_cache)
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
-        self._sems: dict[str, asyncio.Semaphore] = {}
+        self._limiters: dict[str, ModelLimiter] = {}
         self._inflight: dict[str, asyncio.Future] = {}
         self._key_ok: set[str] = set()
         self._translate_route: str | None = None
         self._translate_lock = asyncio.Lock()
-        self._next_request: dict[str, float] = {}
-        self._model_spacing: dict[str, float] = {}
 
     # -- plumbing ---------------------------------------------------------------------------
 
@@ -139,10 +139,13 @@ class BodhanAPI:
             await self._client.aclose()
             self._client = None
 
-    def _sem(self, model: str) -> asyncio.Semaphore:
-        if model not in self._sems:
-            self._sems[model] = asyncio.Semaphore(self.settings.max_concurrency)
-        return self._sems[model]
+    def _limiter(self, model: str) -> ModelLimiter:
+        if model not in self._limiters:
+            self._limiters[model] = ModelLimiter(self.settings.max_concurrency, self.settings.rate_window_s)
+        return self._limiters[model]
+
+    def rate_limit_stats(self) -> dict[str, dict]:
+        return {model: lim.snapshot() for model, lim in self._limiters.items()}
 
     def has_key(self, model: str) -> bool:
         return bool(self.settings.keys.get(model))
@@ -168,16 +171,6 @@ class BodhanAPI:
         base = self.settings.backoff_base_s * (2 ** attempt)
         return min(self.settings.backoff_cap_s, base) * (0.5 + random.random() / 2)
 
-    async def _wait_for_request_slot(self, model: str) -> None:
-        loop = asyncio.get_running_loop()
-        while True:
-            now = loop.time()
-            delay = self._next_request.get(model, 0.0) - now
-            if delay <= 0:
-                self._next_request[model] = now + self._model_spacing.get(model, 0.0)
-                return
-            await asyncio.sleep(delay)
-
     @staticmethod
     def _envelope(resp: httpx.Response) -> tuple[str | None, str, str | None]:
         try:
@@ -199,12 +192,19 @@ class BodhanAPI:
         auth_retry_used = False
         last_exc: Exception | None = None
         while True:
+            limiter = self._limiter(model)
             try:
-                async with self._sem(model):
-                    await self._wait_for_request_slot(model)
+                async with limiter.slot():
                     resp = await self._http().request(
                         method, path, headers={"Authorization": f"Bearer {key}"}, timeout=timeout, **kw
                     )
+                    code, message, request_id = (None, "", None) if resp.is_success else self._envelope(resp)
+                    budget_hit = resp.status_code == 429 and any(w in message.lower() for w in (
+                        "insufficient credit", "credit balance", "insufficient balance", "out of credit", "budget exhausted",
+                    ))
+                    limiter.observe(resp.headers, resp.status_code, budget_hit=budget_hit,
+                                    retry_after_cap_s=self.settings.backoff_cap_s,
+                                    fallback_backoff_s=self._backoff(attempt, None))
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 self.ledger.record(model, failed=True)
@@ -226,7 +226,6 @@ class BodhanAPI:
                 return resp, attempt
 
             self.ledger.record(model, failed=True)
-            code, message, request_id = self._envelope(resp)
             status = resp.status_code
             details = {"model": model, "status": status, "api_code": code, "request_id": request_id or resp.headers.get("x-request-id")}
 
@@ -238,19 +237,11 @@ class BodhanAPI:
                 raise ToolFailure(AUTH_FAILED, f"{model} rejected the API key: {message}",
                                   hint=f"Check {KEY_ENV[model]}; keys are per model.", details=details)
 
-            budget_hit = status == 429 and any(w in message.lower() for w in (
-                "insufficient credit", "credit balance", "insufficient balance", "out of credit", "budget exhausted",
-            ))
-            if status == 429 and not budget_hit:
-                retry_after = resp.headers.get("retry-after")
-                cooldown = self._backoff(attempt, retry_after) if retry_after else min(45.0, self.settings.backoff_cap_s)
-                self._model_spacing[model] = min(4.2, self.settings.backoff_cap_s)
-                self._next_request[model] = max(
-                    self._next_request.get(model, 0.0), asyncio.get_running_loop().time() + cooldown,
-                )
-            retryable = (status == 429 and not budget_hit) or status >= 500
+            rate_limited = status == 429 and not budget_hit
+            retryable = rate_limited or status >= 500
             if retryable and status not in no_retry_status and attempt < self.settings.max_retries:
-                await asyncio.sleep(self._backoff(attempt, resp.headers.get("retry-after")))
+                if not rate_limited:  # a 429 is gated by the limiter's cooldown instead
+                    await asyncio.sleep(self._backoff(attempt, resp.headers.get("retry-after")))
                 attempt += 1
                 continue
 
