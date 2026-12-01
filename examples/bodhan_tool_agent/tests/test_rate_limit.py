@@ -43,6 +43,17 @@ async def test_request_window_is_respected(settings, fake):
     assert api.rate_limit_stats()[TRANSLATE]["requests_limit_header"] == 5
 
 
+async def test_request_limit_is_inferred_when_no_headers(settings, fake):
+    fake.rpm_limit, fake.window_s, fake.send_limit_headers = 5, 1.0, False
+    api = _api(settings, fake)
+    api.settings.rate_window_s = 1.0  # the inferred limit is forgotten 2 windows after the last 429
+    out = await asyncio.gather(*(api.translate(f"line {i}", "hi") for i in range(8)))
+    assert all(r["translation"] for r in out)
+    stats = api.rate_limit_stats()[TRANSLATE]
+    assert stats["requests_limit_inferred"] == 5 and stats["requests_limit_header"] is None
+    assert fake.rate_limited <= settings.max_concurrency  # only the requests in flight when the limit was found
+
+
 async def test_retry_after_on_429_is_honoured(settings, fake):
     fake.fail_next, fake.retry_after = [429], "0.04"
     api = _api(settings, fake)

@@ -13,7 +13,9 @@ are read. Models whose responses carry no limits keep ``max_parallel``. ``ModelL
   ``x-ratelimit-limit-requests`` per ``window_s``
 * ``x-ratelimit-remaining-requests: 0`` blocks new starts until ``x-ratelimit-reset-requests``
 * a 429 halves the parallel cap and blocks new starts until ``Retry-After``, else until the oldest
-  start leaves the window, else for a fallback backoff; the cap climbs back by one after ``cap``
+  start leaves the window, else for a fallback backoff. A model that sends no limit headers (the
+  live ASR route) gets an inferred limit instead: a 429 after n successes in the window sets the
+  request limit to n, and it is forgotten after two windows without a 429. The cap climbs back by one after ``cap``
   consecutive successes (AIMD)
 """
 
@@ -81,6 +83,7 @@ class ModelLimiter:
         self.cap = 1  # probe first: one request until the first response arrives
         self.parallel_limit_header: int | None = None
         self.requests_limit_header: int | None = None
+        self.requests_limit_inferred: int | None = None  # learned from a 429 when no header gives the limit
         self.throttled_429 = 0
         self.waits = 0
         self.wait_s_total = 0.0
@@ -88,6 +91,8 @@ class ModelLimiter:
         self._inflight = 0
         self._streak = 0
         self._starts: deque[float] = deque()
+        self._ok: deque[float] = deque()  # completion times of successful requests
+        self._last_429 = 0.0
         self._blocked_until = 0.0
         self._cond: asyncio.Condition | None = None
 
@@ -99,12 +104,20 @@ class ModelLimiter:
     def _prune(self, now: float) -> None:
         while self._starts and self._starts[0] <= now - self.window_s - self._margin:
             self._starts.popleft()
+        while self._ok and self._ok[0] <= now - self.window_s:
+            self._ok.popleft()
+        if self.requests_limit_inferred and now - self._last_429 > 2 * self.window_s:
+            self.requests_limit_inferred = None  # two windows without a 429: stop assuming the old limit
+
+    def request_limit(self) -> int | None:
+        known = [v for v in (self.requests_limit_header, self.requests_limit_inferred) if v]
+        return min(known) if known else None
 
     def _start_delay(self, now: float) -> float:
         if now < self._blocked_until:
             return self._blocked_until - now
         self._prune(now)
-        limit = self.requests_limit_header
+        limit = self.request_limit()
         if limit and len(self._starts) >= limit:
             return self._starts[0] + self.window_s + self._margin - now
         return 0.0
@@ -170,15 +183,20 @@ class ModelLimiter:
             self.throttled_429 += 1
             self.cap = max(1, self.cap // 2)
             self._streak = 0
-            retry_after = parse_duration(headers.get("retry-after"))
             self._prune(now)
+            self._last_429 = now
+            if self._ok:  # the server accepted this many in the window, then refused: take that as its limit
+                n_ok = len(self._ok)
+                self.requests_limit_inferred = min(self.requests_limit_inferred or n_ok, n_ok)
+            retry_after = parse_duration(headers.get("retry-after"))
             if retry_after is not None:
                 self._block(now + min(retry_after, retry_after_cap_s))
-            elif self.requests_limit_header and self._starts:
+            elif self.request_limit() and self._starts:
                 self._block(self._starts[0] + self.window_s + self._margin)
             else:
                 self._block(now + fallback_backoff_s)
         elif 200 <= status < 300:
+            self._ok.append(now)
             self._streak += 1
             if self._streak >= self.cap and self.cap < self.ceiling:
                 self.cap += 1
@@ -189,6 +207,7 @@ class ModelLimiter:
             "parallel_cap": self.cap,
             "parallel_limit_header": self.parallel_limit_header,
             "requests_limit_header": self.requests_limit_header,
+            "requests_limit_inferred": self.requests_limit_inferred,
             "window_s": self.window_s,
             "throttled_429": self.throttled_429,
             "waits": self.waits,

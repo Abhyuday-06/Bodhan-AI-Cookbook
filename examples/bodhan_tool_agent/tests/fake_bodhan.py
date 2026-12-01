@@ -80,6 +80,7 @@ class FakeBodhan:
     window_s: float = 60.0
     latency_s: float = 0.0
     retry_after: str | None = None  # Retry-After header on injected 429s from fail_next
+    send_limit_headers: bool = True  # False: enforce the limits silently, like the live ASR route
     collapse_newlines: bool = False  # translation merges lines into one paragraph, like the real model
     max_marked_lines: int | None = None  # over this many [k] markers, the last marker is lost (merged)
     rate_limited: int = 0
@@ -159,6 +160,8 @@ class FakeBodhan:
         return self._err(404, "not_found", path)
 
     def _with_limits(self, resp: httpx.Response) -> httpx.Response:
+        if not self.send_limit_headers:
+            return resp
         if self.rpm_limit:
             resp.headers["x-ratelimit-limit-requests"] = str(self.rpm_limit)
         if self.parallel_limit:
