@@ -1,0 +1,113 @@
+﻿{
+    "new":  {
+                "label":  "final",
+                "code":  "1879dc4",
+                "module":  "\u003csrc\u003e\\bodhan_mcp\\tools.py",
+                "fake":  false,
+                "timestamp_utc":  "2026-12-01T23:12:45+00:00",
+                "audio":  "\u003crecipe\u003e\\sample_data\\submission\\voice_note\\voice_note.wav",
+                "language":  "hi",
+                "target":  "en",
+                "steps_s":  {
+                                "transcribe_audio":  70.094,
+                                "translate_text":  4.562,
+                                "make_subtitles":  0.016
+                            },
+                "total_s":  74.672,
+                "segments":  28,
+                "audio_duration_s":  154.0,
+                "translate_api_requests":  6,
+                "translation_verification_passed":  true,
+                "translation_issues":  [
+
+                                       ],
+                "cue_count":  34,
+                "subtitle_path":  "\u003crecipe\u003e\\runs\\bench\\final\\files\\voice_note.en.srt",
+                "ledger":  {
+                               "total_cost_inr":  0.291,
+                               "models":  {
+                                              "indic-transcribe":  {
+                                                                       "billed_calls":  28,
+                                                                       "cache_hits":  0,
+                                                                       "failed_calls":  3,
+                                                                       "audio_seconds":  149.43,
+                                                                       "cost_inr":  0.27
+                                                                   },
+                                              "indic-translate":  {
+                                                                      "billed_calls":  6,
+                                                                      "cache_hits":  0,
+                                                                      "failed_calls":  1,
+                                                                      "output_tokens":  1051.0,
+                                                                      "cost_inr":  0.021
+                                                                  }
+                                          }
+                           },
+                "rate_limit_stats":  {
+                                         "indic-transcribe":  {
+                                                                  "parallel_cap":  4,
+                                                                  "parallel_limit_header":  null,
+                                                                  "requests_limit_header":  null,
+                                                                  "requests_limit_inferred":  15,
+                                                                  "window_s":  60.0,
+                                                                  "throttled_429":  3,
+                                                                  "waits":  30,
+                                                                  "wait_s_total":  833.984
+                                                              },
+                                         "indic-translate":  {
+                                                                 "parallel_cap":  4,
+                                                                 "parallel_limit_header":  10,
+                                                                 "requests_limit_header":  120,
+                                                                 "requests_limit_inferred":  null,
+                                                                 "window_s":  60.0,
+                                                                 "throttled_429":  0,
+                                                                 "waits":  0,
+                                                                 "wait_s_total":  0.0
+                                                             }
+                                     }
+            },
+    "baseline":  {
+                     "label":  "baseline",
+                     "code":  "baseline-357295b",
+                     "module":  "\u003csrc\u003e\\bodhan_mcp\\tools.py",
+                     "fake":  false,
+                     "timestamp_utc":  "2026-12-01T20:04:00+00:00",
+                     "audio":  "\u003crecipe\u003e\\sample_data\\submission\\voice_note\\voice_note.wav",
+                     "language":  "hi",
+                     "target":  "en",
+                     "steps_s":  {
+                                     "transcribe_audio":  160.391,
+                                     "translate_text":  116.172,
+                                     "make_subtitles":  0.015
+                                 },
+                     "total_s":  276.578,
+                     "segments":  28,
+                     "audio_duration_s":  154.0,
+                     "translate_api_requests":  30,
+                     "translation_verification_passed":  true,
+                     "translation_issues":  [
+
+                                            ],
+                     "cue_count":  31,
+                     "subtitle_path":  "\u003crecipe\u003e\\runs\\bench\\baseline\\files\\voice_note.en.srt",
+                     "ledger":  {
+                                    "total_cost_inr":  0.2853,
+                                    "models":  {
+                                                   "indic-transcribe":  {
+                                                                            "billed_calls":  28,
+                                                                            "cache_hits":  0,
+                                                                            "failed_calls":  5,
+                                                                            "audio_seconds":  149.43,
+                                                                            "cost_inr":  0.27
+                                                                        },
+                                                   "indic-translate":  {
+                                                                           "billed_calls":  30,
+                                                                           "cache_hits":  0,
+                                                                           "failed_calls":  4,
+                                                                           "output_tokens":  765.0,
+                                                                           "cost_inr":  0.0153
+                                                                       }
+                                               }
+                                },
+                     "rate_limit_stats":  null
+                 }
+}

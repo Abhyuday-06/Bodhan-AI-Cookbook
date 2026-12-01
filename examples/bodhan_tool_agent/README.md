@@ -160,6 +160,20 @@ Wall time includes planner turns and MCP calls. Prices are the recipe's per-run 
 
 The subtitle run exceeded the five-minute multi-step target by 22.41 seconds. Its report records the latency miss.
 
+### Rate-limit-aware client (re-measured 2026-12-02)
+
+The tool chain behind the subtitle task (transcribe, translate, make subtitles) was timed on the same 154-second voice note with a fresh cache, before and after the client followed Bodhan's rate-limit headers and subtitle batches were kept aligned. These are tool-level timings without the planner. Source: [evals/results/subtitle_ratelimit_ab.json](evals/results/subtitle_ratelimit_ab.json). Reproduce with `make bench`.
+
+| Metric | Baseline (357295b) | New (1879dc4) |
+| --- | ---: | ---: |
+| Total | 276.58 s | 74.67 s |
+| Transcribe | 160.39 s | 70.09 s |
+| Translate | 116.17 s | 4.56 s |
+| Translate requests | 30 | 6 |
+| Failed calls (ASR + translate) | 5 + 4 | 3 + 1 |
+| Bodhan cost | ₹0.2853 | ₹0.2910 |
+
+The client sizes parallelism and the per-minute request window from the `x-ratelimit-*` headers (inferred from the first 429 when ASR sends none) and recovers after a 429 with Retry-After or window-based waits. Translate batches join lines with markers so a model that merges lines no longer forces one request per line. Failed calls are reduced, not eliminated. The agent-level 322.41 s figure above has not been re-run with the planner.
 ## Demo video
 
 [Download the 2:59 demo walkthrough](https://github.com/Abhyuday-06/Bodhan-AI-Cookbook/releases/download/tool-agent-takehome-demo/tool-agent-demo.mp4). It replays recorded MCP stdio runs with pauses shortened and includes excerpts of the actual generated audio.
@@ -174,6 +188,7 @@ python -m ruff check src tests evals scripts
 
 * Unit tests for each tool's chunking and limits: 30-second ASR windows, TTS input size, translation payload size and truncation, multi-page OCR, blank pages, 502 retries, budget refusal, structured errors.
 * MCP tests: schemas and descriptions, bad inputs over the protocol, a standalone stdio server.
+* Rate-limit tests (header parsing, parallel and per-window limits, Retry-After) and a test that subtitle lines stay batched when the model merges lines.
 * End-to-end agent tests with a scripted planner: a multi-step translate-then-speak task, an impossible language, the provenance guard, a too-small budget, a step limit, prompt injection, the finish gate.
 To rerun the hosted evaluation, first generate the synthetic fixtures, then run the CLI evaluation. Both commands use your configured keys and can incur API charges. The resulting `runs/eval/summary.md` reports pass rates and links to each run. [Task suite](evals/demo_tasks.json)
 
